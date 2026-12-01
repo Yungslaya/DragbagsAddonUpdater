@@ -6,6 +6,7 @@
   - Lists every addon Yungslaya publishes on GitHub (each repo's latest release .zip).
   - Updates the ones you have, installs the ones you pick.
   - Optional: checks and updates by itself every time you log in to Windows.
+  - Private addons: listed only after you type the code you were given.
 
   It only touches addon folders that come from Yungslaya's GitHub releases.
   Old versions are kept in %LOCALAPPDATA%\DragbagsAddonUpdater\backup.
@@ -27,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 $Owner    = 'Yungslaya'
 $AppName  = 'DragbagsAddonUpdater'
 $AppTitle = 'Dragbags Addon Updater'
-$AppVer   = '1.2.1'
+$AppVer   = '1.3.0'
 $Skip     = @('DragbagsAddonUpdater')          # repos that are not addons
 # Helper apps: one file attached to an addon's release. Its version is the release version.
 $Apps     = @()  # No desktop helper apps are currently offered.
@@ -108,6 +109,113 @@ function Find-AddonsDir {
 # ---------- GitHub ----------
 $Headers = @{ 'User-Agent' = "$AppName/$AppVer"; 'Accept' = 'application/vnd.github+json' }
 
+# ---------- private addons (need a code) ----------
+# A private addon is a locked file on this updater's own "locked" release: <Addon>-<version>.locked.
+# Only the right code opens it. Without a code that opens it, it is not listed at all.
+# File: "DBL1", 16 bytes salt, 16 bytes IV, the zip (AES-256), then a 32 byte check (HMAC-SHA256).
+$LockedRepo = 'DragbagsAddonUpdater'
+$LockedTag  = 'locked'
+
+function Get-LockKeys([string]$code, [byte[]]$salt) {
+    $kdf = [System.Security.Cryptography.Rfc2898DeriveBytes]::new($code, $salt, 200000, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    try { return ,($kdf.GetBytes(64)) } finally { $kdf.Dispose() }
+}
+
+# The zip inside a locked file, or nothing when the code is wrong or the file is damaged.
+function Unprotect-Locked([byte[]]$data, [string]$code) {
+    if (-not $data -or $data.Length -lt 84 -or -not $code) { return $null }
+    if ($data[0] -ne 0x44 -or $data[1] -ne 0x42 -or $data[2] -ne 0x4C -or $data[3] -ne 0x31) { return $null }
+    $salt = New-Object byte[] 16; [Array]::Copy($data, 4, $salt, 0, 16)
+    $iv   = New-Object byte[] 16; [Array]::Copy($data, 20, $iv, 0, 16)
+    $keys = Get-LockKeys $code $salt
+    $encKey = New-Object byte[] 32; [Array]::Copy($keys, 0, $encKey, 0, 32)
+    $macKey = New-Object byte[] 32; [Array]::Copy($keys, 32, $macKey, 0, 32)
+    $bodyLen = $data.Length - 32
+    $hmac = [System.Security.Cryptography.HMACSHA256]::new($macKey)
+    try { $mac = $hmac.ComputeHash($data, 0, $bodyLen) } finally { $hmac.Dispose() }
+    $diff = 0
+    for ($i = 0; $i -lt 32; $i++) { $diff = $diff -bor ($mac[$i] -bxor $data[$bodyLen + $i]) }
+    if ($diff -ne 0) { return $null }
+    $aes = [System.Security.Cryptography.Aes]::Create()
+    try {
+        $aes.KeySize = 256; $aes.Mode = 'CBC'; $aes.Padding = 'PKCS7'; $aes.Key = $encKey; $aes.IV = $iv
+        $dec = $aes.CreateDecryptor()
+        return ,($dec.TransformFinalBlock($data, 36, $bodyLen - 36))
+    } finally { $aes.Dispose() }
+}
+
+# The change notes packed with a private addon (notes.txt at the top of its zip), or nothing.
+function Get-ZipNotes([byte[]]$zip) {
+    try {
+        Add-Type -AssemblyName System.IO.Compression
+        $ms = [System.IO.MemoryStream]::new($zip)
+        $ar = [System.IO.Compression.ZipArchive]::new($ms)
+        try {
+            $e = $ar.GetEntry('notes.txt')
+            if (-not $e) { return $null }
+            $rd = [System.IO.StreamReader]::new($e.Open())
+            try { return $rd.ReadToEnd() } finally { $rd.Dispose() }
+        } finally { $ar.Dispose(); $ms.Dispose() }
+    } catch { return $null }
+}
+
+# Saved codes. They are stored scrambled for this Windows user only.
+function Get-PrivateCodes {
+    $out = @()
+    $cfg = Get-Config
+    foreach ($p in @($cfg.privateCodes)) {
+        if (-not $p) { continue }
+        try { $out += [System.Net.NetworkCredential]::new('', (ConvertTo-SecureString $p)).Password } catch { }
+    }
+    return $out
+}
+function Add-PrivateCode([string]$code) {
+    if ((Get-PrivateCodes) -contains $code) { return }
+    $cfg = Get-Config
+    $list = @(@($cfg.privateCodes) | Where-Object { $_ })
+    $list += (ConvertFrom-SecureString (ConvertTo-SecureString $code -AsPlainText -Force))
+    $cfg | Add-Member -NotePropertyName privateCodes -NotePropertyValue $list -Force
+    Save-Config $cfg
+}
+
+# The private addons these codes open.
+function Get-LockedAddons($codes) {
+    $codes = @($codes | Where-Object { $_ })
+    $out = @()
+    if ($codes.Count -eq 0) { return $out }
+    try { $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Owner/$LockedRepo/releases/tags/$LockedTag" -Headers $Headers }
+    catch { return $out }   # nothing private published
+    foreach ($asset in @($rel.assets)) {
+        if ($asset.name -notmatch '^(.+)-(\d+(?:\.\d+)+)\.locked$') { continue }
+        $name = $Matches[1]; $ver = $Matches[2]
+        $data = $null
+        $tmp = Join-Path $env:TEMP ("$AppName-" + [guid]::NewGuid().ToString('N') + '.locked')
+        try {
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -Headers $Headers -UseBasicParsing
+            $data = [System.IO.File]::ReadAllBytes($tmp)
+        } catch { $data = $null }
+        finally { Remove-Item -Path $tmp -Force -ErrorAction SilentlyContinue }
+        if (-not $data) { continue }
+        foreach ($c in $codes) {
+            $zip = Unprotect-Locked $data $c
+            if (-not $zip) { continue }
+            $out += [pscustomobject]@{
+                Name        = $name
+                Kind        = 'addon'
+                Locked      = $true
+                Code        = $c
+                Latest      = $ver
+                Url         = $asset.browser_download_url
+                Description = 'Private addon.'
+                ReleaseUrl  = $null
+                Notes       = (Get-ZipNotes $zip)
+            }
+            break
+        }
+    }
+    return $out
+}
+
 function Get-RemoteAddons {
     $repos = Invoke-RestMethod -Uri "https://api.github.com/users/$Owner/repos?per_page=100&type=owner" -Headers $Headers
     $out = @()
@@ -144,6 +252,8 @@ function Get-RemoteAddons {
             }
         }
     }
+    # private addons: only the ones a saved code opens. A problem here never hides the normal list.
+    try { $out += @(Get-LockedAddons (Get-PrivateCodes)) } catch { }
     return $out
 }
 
@@ -286,7 +396,15 @@ function Install-Addon([string]$addons, $addon) {
     New-Item -ItemType Directory -Force -Path $work | Out-Null
     try {
         $zip = Join-Path $work 'addon.zip'
-        Invoke-WebRequest -Uri $addon.Url -OutFile $zip -Headers $Headers -UseBasicParsing
+        if ($addon.Locked) {
+            $lk = Join-Path $work 'addon.locked'
+            Invoke-WebRequest -Uri $addon.Url -OutFile $lk -Headers $Headers -UseBasicParsing
+            $bytes = Unprotect-Locked ([System.IO.File]::ReadAllBytes($lk)) $addon.Code
+            if (-not $bytes) { throw "Your code no longer opens $($addon.Name). Ask for the new code." }
+            [System.IO.File]::WriteAllBytes($zip, $bytes)
+        } else {
+            Invoke-WebRequest -Uri $addon.Url -OutFile $zip -Headers $Headers -UseBasicParsing
+        }
         $ex = Join-Path $work 'x'
         Expand-Archive -Path $zip -DestinationPath $ex -Force
         # the addon folders are the top-level folders that hold a .toc
@@ -474,6 +592,15 @@ $refreshBtn.FlatStyle = 'Flat'
 $refreshBtn.ForeColor = $fg
 $form.Controls.Add($refreshBtn)
 
+$codeBtn = New-Object System.Windows.Forms.Button
+$codeBtn.Text = 'Private code'
+$codeBtn.Size = New-Object System.Drawing.Size(160, 48)
+$codeBtn.Location = New-Object System.Drawing.Point(416, 540)
+$codeBtn.Anchor = 'Bottom, Left'
+$codeBtn.FlatStyle = 'Flat'
+$codeBtn.ForeColor = $fg
+$form.Controls.Add($codeBtn)
+
 $autoBox = New-Object System.Windows.Forms.CheckBox
 $autoBox.Text = 'Update automatically when I log in to Windows'
 $autoBox.AutoSize = $true
@@ -564,6 +691,7 @@ function Load-List {
     foreach ($a in $script:items) {
         $label = $a.Name
         if ($a.Kind -eq 'app') { $label += ' (app)' }
+        if ($a.Locked) { $label += ' (private)' }
         if ($hasPal -and $a.Kind -eq 'addon' -and $a.Name -eq 'MarketLedger' -and -not $a.Installed) {
             $label += ' - works with ProfessionPal'
         }
@@ -605,6 +733,58 @@ $changeBtn.Add_Click({
 })
 
 $refreshBtn.Add_Click({ Load-List })
+
+# Ask for a code in a small window. Returns the code, or nothing when cancelled.
+function Read-PrivateCode {
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = 'Private code'
+    $d.ClientSize = New-Object System.Drawing.Size(500, 170)
+    $d.StartPosition = 'CenterParent'
+    $d.FormBorderStyle = 'FixedDialog'
+    $d.MaximizeBox = $false; $d.MinimizeBox = $false
+    $d.BackColor = $bg; $d.ForeColor = $fg; $d.Font = $font
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = 'Type the code you were given:'
+    $l.AutoSize = $true
+    $l.Location = New-Object System.Drawing.Point(20, 18)
+    $d.Controls.Add($l)
+    $t = New-Object System.Windows.Forms.TextBox
+    $t.Size = New-Object System.Drawing.Size(460, 30)
+    $t.Location = New-Object System.Drawing.Point(20, 54)
+    $d.Controls.Add($t)
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = 'Unlock'
+    $ok.Font = $fontBold
+    $ok.Size = New-Object System.Drawing.Size(140, 44)
+    $ok.Location = New-Object System.Drawing.Point(20, 108)
+    $ok.BackColor = $gold; $ok.ForeColor = $ink; $ok.FlatStyle = 'Flat'
+    $ok.DialogResult = 'OK'
+    $d.Controls.Add($ok)
+    $no = New-Object System.Windows.Forms.Button
+    $no.Text = 'Cancel'
+    $no.Size = New-Object System.Drawing.Size(120, 44)
+    $no.Location = New-Object System.Drawing.Point(172, 108)
+    $no.FlatStyle = 'Flat'; $no.ForeColor = $fg
+    $no.DialogResult = 'Cancel'
+    $d.Controls.Add($no)
+    $d.AcceptButton = $ok; $d.CancelButton = $no
+    try {
+        if ($d.ShowDialog($form) -eq 'OK') { return $t.Text.Trim() }
+        return $null
+    } finally { $d.Dispose() }
+}
+
+$codeBtn.Add_Click({
+    $code = Read-PrivateCode
+    if (-not $code) { return }
+    Set-Status 'Checking the code...'
+    $found = @()
+    try { $found = @(Get-LockedAddons @($code)) } catch { }
+    if ($found.Count -eq 0) { Set-Status 'That code did not unlock anything. Check the spelling. Capital letters count.' $gold; return }
+    Add-PrivateCode $code
+    Load-List
+    Set-Status ('Unlocked: ' + (($found | ForEach-Object { $_.Name }) -join ', ') + ". Tick it and click 'Update / Install'.") $green
+})
 
 $updateBtn.Add_Click({
     $picked = @($grid.Items | Where-Object { $_.Checked } | ForEach-Object { $_.Tag })

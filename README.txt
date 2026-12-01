@@ -1,15 +1,13 @@
-Dragbags Addon Updater 1.2.1
+Dragbags Addon Updater 1.3.0
 ============================
 
 One click keeps every Yungslaya WoW: Forever addon up to date.
 
-NEW IN 1.2.1
+NEW IN 1.3.0
 ------------
-If you have ProfessionPal but not Market Ledger, the list notes
-that Market Ledger works with ProfessionPal. Nothing is installed
-unless you tick it.
-
-The unused desktop helper app is no longer listed. Existing files are kept.
+New Private code button. If you were given a code for a private
+addon, click the button and type the code. That addon then shows
+in the list like the others.
 
 To update the updater itself, download and unzip this new copy and open
 its .bat file. If login updates are enabled, untick then retick the box

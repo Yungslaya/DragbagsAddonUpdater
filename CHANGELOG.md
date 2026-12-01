@@ -2,6 +2,13 @@
 
 Every released version, newest first.
 
+## 1.3.0 (2026-12-01)
+
+- New **Private code** button. If you were given a code for a private addon, click the button and type the code. That addon then shows in the list like the others.
+- Your code is remembered on this PC, so a private addon updates along with the rest.
+
+**Use the new window:** download and extract this ZIP, close the old updater, and open **Dragbags Addon Updater.bat** from the new folder. The title should show **1.3.0**. If login updates are enabled, untick and retick that box in the new copy.
+
 ## 1.2.1
 
 - Removed the unused desktop helper app from the install list. Existing files and saved plans are kept.

@@ -8,6 +8,8 @@ Windows 10 / 11. No GitHub account needed.
 
 ## What's new
 
+**1.3.0:** New **Private code** button. If you were given a code for a private addon, click it and type the code. That addon then shows in the list.
+
 The unused desktop helper app is no longer listed. Existing files are left untouched.
 
 **1.2.1:** If you have ProfessionPal but not Market Ledger, the list notes that Market Ledger works with ProfessionPal. Nothing is installed unless you tick it.
@@ -42,7 +44,7 @@ For changed Lua files, type `/reload` in WoW. Installing a new addon or new file
 
 ## Updating the updater itself
 
-Download and extract the new updater ZIP, close the old window, and open the new `.bat` file. The window title shows **1.2.1**. The old updater updates addons, not its own window.
+Download and extract the new updater ZIP, close the old window, and open the new `.bat` file. The window title shows **1.3.0**. The old updater updates addons, not its own window.
 
 If login updates are already enabled, untick and retick that option in the new copy to refresh the saved login script.
 
