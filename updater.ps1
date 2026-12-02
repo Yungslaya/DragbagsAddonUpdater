@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 $Owner    = 'Yungslaya'
 $AppName  = 'DragbagsAddonUpdater'
 $AppTitle = 'Dragbags Addon Updater'
-$AppVer   = '1.3.0'
+$AppVer   = '1.3.1'
 $Skip     = @('DragbagsAddonUpdater')          # repos that are not addons
 # Helper apps: one file attached to an addon's release. Its version is the release version.
 $Apps     = @()  # No desktop helper apps are currently offered.
@@ -160,20 +160,37 @@ function Get-ZipNotes([byte[]]$zip) {
 }
 
 # Saved codes. They are stored scrambled for this Windows user only.
+# Windows data protection (DPAPI) through .NET, in the same hex format the 1.3.0 SecureString save wrote,
+# so codes saved by 1.3.0 still read. No SecureString cmdlets: on some PCs their module will not load.
+function Protect-Code([string]$code) {
+    Add-Type -AssemblyName System.Security
+    $bytes = [System.Text.Encoding]::Unicode.GetBytes($code)
+    $enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    return (($enc | ForEach-Object { $_.ToString('x2') }) -join '')
+}
+function Unprotect-Code([string]$hex) {
+    Add-Type -AssemblyName System.Security
+    $bytes = [byte[]]::new($hex.Length / 2)
+    for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($hex.Substring($i * 2, 2), 16) }
+    $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    return [System.Text.Encoding]::Unicode.GetString($dec)
+}
 function Get-PrivateCodes {
-    $out = @()
+    $out = @(@($script:SessionCodes) | Where-Object { $_ })
     $cfg = Get-Config
     foreach ($p in @($cfg.privateCodes)) {
         if (-not $p) { continue }
-        try { $out += [System.Net.NetworkCredential]::new('', (ConvertTo-SecureString $p)).Password } catch { }
+        try { $out += (Unprotect-Code $p) } catch { }
     }
     return $out
 }
 function Add-PrivateCode([string]$code) {
-    if ((Get-PrivateCodes) -contains $code) { return }
     $cfg = Get-Config
+    $saved = @()
+    foreach ($p in @($cfg.privateCodes)) { if ($p) { try { $saved += (Unprotect-Code $p) } catch { } } }
+    if ($saved -contains $code) { return }
     $list = @(@($cfg.privateCodes) | Where-Object { $_ })
-    $list += (ConvertFrom-SecureString (ConvertTo-SecureString $code -AsPlainText -Force))
+    $list += (Protect-Code $code)
     $cfg | Add-Member -NotePropertyName privateCodes -NotePropertyValue $list -Force
     Save-Config $cfg
 }
@@ -781,7 +798,9 @@ $codeBtn.Add_Click({
     $found = @()
     try { $found = @(Get-LockedAddons @($code)) } catch { }
     if ($found.Count -eq 0) { Set-Status 'That code did not unlock anything. Check the spelling. Capital letters count.' $gold; return }
-    Add-PrivateCode $code
+    # Remember it for this run even if saving fails, so the unlock still works now.
+    $script:SessionCodes = @(@($script:SessionCodes) + $code | Where-Object { $_ } | Select-Object -Unique)
+    try { Add-PrivateCode $code } catch { Write-Log ('Could not save the code: ' + $_.Exception.Message) }
     Load-List
     Set-Status ('Unlocked: ' + (($found | ForEach-Object { $_.Name }) -join ', ') + ". Tick it and click 'Update / Install'.") $green
 })

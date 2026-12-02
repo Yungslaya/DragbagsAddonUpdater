@@ -1,7 +1,10 @@
-Dragbags Addon Updater 1.3.0
+Dragbags Addon Updater 1.3.1
 ============================
 
 One click keeps every Yungslaya WoW: Forever addon up to date.
+
+NEW IN 1.3.1
+- Fixed an error box when typing a Private code on some PCs.
 
 NEW IN 1.3.0
 ------------

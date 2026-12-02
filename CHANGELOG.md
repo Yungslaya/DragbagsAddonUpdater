@@ -2,6 +2,13 @@
 
 Every released version, newest first.
 
+## 1.3.1 (2026-12-01)
+
+- Fixed: on some PCs, typing a **Private code** showed an error box and nothing unlocked. It works now.
+- Codes you already saved still work.
+
+**Use the new window:** download and extract this ZIP, close the old updater, and open **Dragbags Addon Updater.bat** from the new folder. The title should show **1.3.1**.
+
 ## 1.3.0 (2026-12-01)
 
 - New **Private code** button. If you were given a code for a private addon, click the button and type the code. That addon then shows in the list like the others.
